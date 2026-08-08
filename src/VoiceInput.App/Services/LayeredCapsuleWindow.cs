@@ -55,6 +55,14 @@ public sealed class LayeredCapsuleWindow : IDisposable
     private bool copyFailed;
     private DockSide dockSide;
     private int previewPanelHeight;
+
+    /// <summary>Scale from the monitor DPI alone (1.0 at 96 DPI, 1.5 at 150%).</summary>
+    private float monitorScale = 1f;
+
+    /// <summary>User-chosen size multiplier from the settings window.</summary>
+    private float userScale = 1f;
+
+    /// <summary>Effective render scale: <see cref="monitorScale"/> times <see cref="userScale"/>.</summary>
     private float dpiScale = 1f;
     private int capsuleWidth = DefaultCapsuleWidth;
     private int logicalWidth = DefaultCapsuleWidth + CapsuleX * 2;
@@ -180,8 +188,8 @@ public sealed class LayeredCapsuleWindow : IDisposable
             throw new InvalidOperationException("Failed to register capsule window class.");
         }
 
-        dpiScale = Math.Max(1f, GetDpiForSystem() / 96f);
-        UpdatePhysicalSize();
+        monitorScale = Math.Max(1f, GetDpiForSystem() / 96f);
+        ApplyScale();
         var screenWidth = GetSystemMetrics(0);
         var screenHeight = GetSystemMetrics(1);
         var x = Math.Max(Scale(24), screenWidth - windowWidth - Scale(32));
@@ -205,6 +213,78 @@ public sealed class LayeredCapsuleWindow : IDisposable
         {
             throw new InvalidOperationException("Failed to create capsule window.");
         }
+
+        // GetDpiForSystem only reports the primary display; now that the window exists
+        // its own monitor is authoritative.
+        RefreshMonitorScale();
+    }
+
+    /// <summary>
+    /// Re-reads the DPI of the monitor the capsule currently sits on and resizes if it
+    /// differs from the scale the window was last laid out for.
+    /// </summary>
+    private void RefreshMonitorScale()
+    {
+        if (hwnd == 0)
+        {
+            return;
+        }
+
+        var next = Math.Max(1f, GetDpiForWindow(hwnd) / 96f);
+        if (Math.Abs(next - monitorScale) < 0.001f)
+        {
+            return;
+        }
+
+        monitorScale = next;
+        ResizeToCurrentScale();
+    }
+
+    /// <summary>Sets the user size multiplier applied on top of the monitor DPI scale.</summary>
+    public void SetUiScale(double scale)
+    {
+        var next = (float)Math.Clamp(
+            double.IsFinite(scale) && scale > 0 ? scale : 1.0,
+            AppConfig.MinCapsuleScale,
+            AppConfig.MaxCapsuleScale);
+        if (Math.Abs(next - userScale) < 0.001f)
+        {
+            return;
+        }
+
+        userScale = next;
+        ResizeToCurrentScale();
+    }
+
+    /// <summary>
+    /// Recomputes the physical window size for the current scale, keeping the capsule
+    /// anchored and clamped inside its monitor's work area.
+    /// </summary>
+    private void ResizeToCurrentScale()
+    {
+        ApplyScale();
+        if (hwnd == 0)
+        {
+            return;
+        }
+
+        GetWindowRect(hwnd, out var current);
+        var workArea = GetMonitorWorkArea();
+        var x = dockSide switch
+        {
+            DockSide.Left => workArea.Left - Scale(4),
+            DockSide.Right => workArea.Right - windowWidth + Scale(4),
+            _ => Math.Clamp(current.Left, workArea.Left, Math.Max(workArea.Left, workArea.Right - windowWidth)),
+        };
+        var y = Math.Clamp(current.Top, workArea.Top, Math.Max(workArea.Top, workArea.Bottom - windowHeight));
+        SetWindowPos(hwnd, 0, x, y, windowWidth, windowHeight, SwpNoZOrder | SwpNoActivate);
+        Render();
+    }
+
+    private void ApplyScale()
+    {
+        dpiScale = monitorScale * userScale;
+        UpdatePhysicalSize();
     }
 
     private nint WndProc(nint hWnd, uint message, nuint wParam, nint lParam)
@@ -225,8 +305,8 @@ public sealed class LayeredCapsuleWindow : IDisposable
                 }
                 return 0;
             case WmDpiChanged:
-                dpiScale = Math.Max(1f, unchecked((ushort)((ulong)wParam & 0xffff)) / 96f);
-                UpdatePhysicalSize();
+                monitorScale = Math.Max(1f, unchecked((ushort)((ulong)wParam & 0xffff)) / 96f);
+                ApplyScale();
                 var suggested = Marshal.PtrToStructure<RectNative>(lParam);
                 SetWindowPos(
                     hwnd,
@@ -328,6 +408,14 @@ public sealed class LayeredCapsuleWindow : IDisposable
     private void Render()
     {
         using var bitmap = new Bitmap(windowWidth, windowHeight, PixelFormat.Format32bppPArgb);
+
+        // GDI+ stamps new bitmaps with the desktop resolution, so on a 150% display the
+        // backing Graphics reports 144 DPI. Point-sized fonts would then be converted at
+        // 144 DPI *and* magnified again by the ScaleTransform below, rendering every
+        // label 1.5x oversized and clipping it out of its layout rectangle. Pinning the
+        // bitmap to 96 DPI keeps one — and only one — scale factor in play.
+        bitmap.SetResolution(96f, 96f);
+
         using (var graphics = Graphics.FromImage(bitmap))
         {
             graphics.CompositingMode = CompositingMode.SourceOver;
@@ -602,6 +690,12 @@ public sealed class LayeredCapsuleWindow : IDisposable
         graphics.DrawLine(pen, cx - 4.5f, cy + 12.5f, cx + 4.5f, cy + 12.5f);
     }
 
+    /// <summary>
+    /// Elapsed-time box, sized for "MM:SS" and fitted between the waveform (which ends
+    /// at CapsuleX+134) and the settings glyph (which starts at CapsuleX+183).
+    /// </summary>
+    private static RectangleF TimerBounds => new(CapsuleX + 134, CapsuleY + 7, 46, 30);
+
     private void DrawTextOrWave(Graphics graphics)
     {
         if (snapshot.State == CapsuleState.Recording)
@@ -614,9 +708,12 @@ public sealed class LayeredCapsuleWindow : IDisposable
             {
                 Alignment = StringAlignment.Center,
                 LineAlignment = StringAlignment.Center,
-                FormatFlags = StringFormatFlags.NoWrap,
+                // The elapsed time is fixed-width and must never lose its seconds, so it
+                // is laid out without trimming inside a box wide enough for "MM:SS".
+                Trimming = StringTrimming.None,
+                FormatFlags = StringFormatFlags.NoWrap | StringFormatFlags.NoClip,
             };
-            graphics.DrawString(timerText, font, brush, new RectangleF(CapsuleX + 138, CapsuleY + 7, 38, 30), timerFormat);
+            graphics.DrawString(timerText, font, brush, TimerBounds, timerFormat);
             return;
         }
 
@@ -1126,6 +1223,9 @@ public sealed class LayeredCapsuleWindow : IDisposable
 
     [DllImport("user32.dll")]
     private static extern uint GetDpiForSystem();
+
+    [DllImport("user32.dll")]
+    private static extern uint GetDpiForWindow(nint hWnd);
 
     [DllImport("user32.dll")]
     private static extern nint LoadCursor(nint hInstance, nint cursorName);

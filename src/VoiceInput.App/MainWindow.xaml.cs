@@ -66,6 +66,7 @@ public sealed partial class MainWindow : Window, IDisposable
             () => DispatcherQueue.TryEnqueue(() => _ = CancelOrHideAsync()),
             text => DispatcherQueue.TryEnqueue(() => CopyRecognitionText(text)));
         capsuleWindow.SetDarkMode(config.DarkMode);
+        capsuleWindow.SetUiScale(config.CapsuleScale);
         loadingAnimationTimer.Interval = TimeSpan.FromMilliseconds(50);
         loadingAnimationTimer.Tick += (_, _) => capsuleWindow.AdvanceLoadingAnimation();
         recorder.AudioLevelChanged += OnAudioLevelChanged;
@@ -118,6 +119,7 @@ public sealed partial class MainWindow : Window, IDisposable
                     || !string.Equals(previousSnapshot.PreviewText, snapshot.PreviewText, StringComparison.Ordinal)))
             {
                 historyStore.Add(snapshot.PreviewText);
+                AutoCopyRecognition(snapshot.PreviewText);
             }
         }
 
@@ -334,6 +336,27 @@ public sealed partial class MainWindow : Window, IDisposable
         }
     }
 
+    /// <summary>
+    /// Places a finished recognition on the clipboard as soon as it is ready so the text
+    /// is always recoverable with a plain Ctrl+V, even if injection targets the wrong
+    /// window or the user changes their mind.
+    /// </summary>
+    private void AutoCopyRecognition(string text)
+    {
+        if (!config.AutoCopyToClipboard || string.IsNullOrWhiteSpace(text))
+        {
+            return;
+        }
+
+        if (!ClipboardService.TrySetText(text, out var error))
+        {
+            AppDiagnostics.Info($"Automatic clipboard copy failed: {error}");
+            return;
+        }
+
+        AppDiagnostics.Info($"Recognition text auto-copied. length={text.Length}");
+    }
+
     private async Task InjectReadyTextAsync()
     {
         if (string.IsNullOrWhiteSpace(readyText))
@@ -345,8 +368,25 @@ public sealed partial class MainWindow : Window, IDisposable
         await Task.Delay(60);
         try
         {
-            AppDiagnostics.Info($"Injecting text length={readyText.Length}.");
-            Win32TextInjector.TypeText(readyText);
+            var text = readyText;
+            var mode = config.InjectionMode;
+            AppDiagnostics.Info($"Injecting text length={text.Length} mode={mode}.");
+
+            // Injection is usually triggered by the global hotkey, so it must wait for the
+            // physically held modifiers to clear and then replay the payload. Both steps
+            // block, so they run off the UI thread to keep the capsule responsive.
+            await Task.Run(() =>
+            {
+                if (mode == TextInjectionMode.Type)
+                {
+                    Win32TextInjector.TypeText(text);
+                }
+                else
+                {
+                    Win32TextInjector.PasteText(text);
+                }
+            });
+
             AppDiagnostics.Info("Text injected.");
             readyText = string.Empty;
             controller.Reset();
@@ -509,6 +549,7 @@ public sealed partial class MainWindow : Window, IDisposable
     private string? ApplyRuntimeSettings(AppConfig updated)
     {
         capsuleWindow.SetDarkMode(updated.DarkMode);
+        capsuleWindow.SetUiScale(updated.CapsuleScale);
         var requestedAudioDevice = updated.AudioDeviceNumber;
         var audioDeviceChanged = requestedAudioDevice != activeAudioDeviceNumber;
         if (audioDeviceChanged)
@@ -550,7 +591,9 @@ public sealed partial class MainWindow : Window, IDisposable
             AppDiagnostics.Info($"Audio input device changed to {requestedAudioDevice}.");
         }
 
-        AppDiagnostics.Info($"Runtime settings applied. darkMode={updated.DarkMode}");
+        AppDiagnostics.Info(
+            $"Runtime settings applied. darkMode={updated.DarkMode} capsuleScale={updated.CapsuleScale:0.00} "
+            + $"injectionMode={updated.InjectionMode} autoCopy={updated.AutoCopyToClipboard}");
         return null;
     }
 

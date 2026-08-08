@@ -1,5 +1,26 @@
 # Changelog
 
+## Unreleased
+
+### Fixed
+
+- Wait for the hotkey's modifier keys to be released before injecting text, so the
+  recognition is no longer swallowed by the target application as Ctrl/Alt shortcuts.
+- Pin the capsule's layered bitmap to 96 DPI so point-sized fonts are not scaled by both
+  the monitor DPI and the render transform; the recording timer no longer loses its
+  seconds on 125%/150% displays.
+- Read the capsule's DPI from its own monitor instead of only the primary display.
+- Size the settings window in physical pixels, so it is no longer shrunk to 1/scale of
+  the space its content needs on a scaled display.
+
+### Added
+
+- Copy every finished recognition to the clipboard automatically (configurable).
+- Choose between clipboard paste (default) and character-by-character typing.
+- Adjustable capsule size from 75% to 250% on top of the monitor DPI scale.
+- A resizable settings window that remembers its size.
+- Send newlines and tabs as real Return/Tab keys when typing text.
+
 ## 0.1.2 - 2026-07-14
 
 ### Fixed
