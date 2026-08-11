@@ -153,7 +153,7 @@ Codex Voice Input 会先显示识别结果，让你决定下一步操作：
 | Windows 全局语音输入 | 在大多数常用 Windows 输入框中使用              |
 | 多语言自动识别        | 自动识别中文、英文及多种常见语言                   |
 | 混合语言输入         | 支持包含英文术语、产品名和技术表达的自然口述             |
-| 全局快捷键          | 默认 `Ctrl+Alt+Space`，可以在设置中修改       |
+| 全局快捷键          | 默认 `Ctrl+Win` 两键组合，可以在设置中修改      |
 | 浮动胶囊 UI        | 置顶显示、自由拖动、贴边隐藏                     |
 | 实时音量波形         | 根据真实麦克风音量显示录音状态                    |
 | 静音状态反馈         | 没有检测到明显声音时显示静音基线                   |
@@ -264,9 +264,9 @@ powershell -ExecutionPolicy Bypass -c "irm https://github.com/A3Boy/codex-voice-
 ### 第三步：开始语音输入
 
 1. 点击浏览器、编辑器、聊天软件或文档中的输入框。
-2. 按下 `Ctrl+Alt+Space`。
+2. 按下 `Ctrl+Win`。
 3. 直接说出要输入的内容。
-4. 再按一次 `Ctrl+Alt+Space` 停止录音。
+4. 再按一次 `Ctrl+Win` 停止录音。
 5. 等待 Codex 完成语音转文字。
 6. 点击识别结果输入当前窗口，或点击复制按钮。
 
@@ -339,6 +339,19 @@ Codex Voice Input 不运营任何中转服务器，也不会把录音、Codex �
 * 多语言混说、专业术语和产品名称的效果可能受到麦克风、环境噪声、网络和转写端点状态影响。
 * 当前仅支持 Windows x64。
 
+## 全局快捷键
+
+默认快捷键是两个键的 `Ctrl+Win`，在「设置 → 全局快捷键」中可以修改。支持两种写法：
+
+| 写法                | 示例                        | 说明                                       |
+| ----------------- | ------------------------- | ---------------------------------------- |
+| 纯修饰键（至少两个）        | `Ctrl+Win`、`Ctrl+Shift`   | 同时按住这些键并松开即触发，不需要第三个键                    |
+| 修饰键 + 一个普通按键      | `Ctrl+Alt+Space`、`Ctrl+K` | 按下即触发；普通按键可以是字母、数字、F1–F24 或 Space         |
+
+纯修饰键组合在松开时触发，因此像 `Ctrl+Win+←`（切换虚拟桌面）这类系统快捷键仍然可用：只要在按住期间按下了别的键，就不会启动录音。使用 `Win` 时也不会弹出开始菜单。
+
+从旧版本升级时，如果快捷键仍是旧的默认值 `Ctrl+Alt+Space`，首次启动会自动切换为 `Ctrl+Win`；自己改过的快捷键不会被覆盖。
+
 ## 显示缩放与胶囊大小
 
 应用按 Per-Monitor V2 处理 DPI，悬浮胶囊会跟随所在显示器的缩放比例（125%、150% 等）自动调整。
@@ -409,7 +422,7 @@ Codex Desktop 本身的语音转写能力通常存在于特定应用流程中。
 
 ### Windows 怎么使用 Codex 语音转文字？
 
-安装并登录 Codex Desktop 或 Codex CLI，然后启动 Codex Voice Input。将光标放入输入框，按 `Ctrl+Alt+Space` 开始录音，再按一次完成 Codex 语音转文字。
+安装并登录 Codex Desktop 或 Codex CLI，然后启动 Codex Voice Input。将光标放入输入框，按 `Ctrl+Win` 开始录音，再按一次完成 Codex 语音转文字。
 
 ### Codex Voice Input 支持哪些语言？
 
@@ -573,7 +586,7 @@ You do not need to create, paste, or separately manage an OpenAI API key.
 | Global Windows voice typing  | Works with most standard Windows text fields                  |
 | Automatic language detection | Recognizes Chinese, English, and many common languages        |
 | Mixed-language dictation     | Useful for technical terms, product names, and coding phrases |
-| Global hotkey                | Uses `Ctrl+Alt+Space` by default                              |
+| Global hotkey                | Uses the two-key `Ctrl+Win` chord by default                  |
 | Floating capsule             | Always on top, draggable, and edge-dockable                   |
 | Live recording waveform      | Driven by actual microphone volume                            |
 | Transcription preview        | Review text before inserting it                               |
@@ -633,9 +646,15 @@ The installer script downloads the portable ZIP, verifies its SHA-256 checksum u
 2. Confirm that `%USERPROFILE%\.codex\auth.json` exists.
 3. Start Codex Voice Input.
 4. Focus the text field where you want to type.
-5. Press `Ctrl+Alt+Space` to begin recording.
+5. Press `Ctrl+Win` to begin recording.
 6. Press the hotkey again to stop and transcribe.
 7. Click the result to type it into the focused field, or use the copy button.
+
+The hotkey can be changed under Settings. It accepts either a modifier-only chord of at
+least two modifiers (`Ctrl+Win`, `Ctrl+Shift`), which fires when the keys are released,
+or the classic modifiers plus one ordinary key (`Ctrl+Alt+Space`), which fires on press.
+A modifier-only chord stands aside when another key joins it, so system shortcuts such as
+`Ctrl+Win+←` keep working, and the Start menu stays closed for Win-based chords.
 
 ## How It Works
 

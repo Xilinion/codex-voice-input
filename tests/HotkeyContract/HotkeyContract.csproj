@@ -6,5 +6,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="..\..\src\VoiceInput.App\Services\HotkeyDefinition.cs" Link="HotkeyDefinition.cs" />
+    <Compile Include="..\..\src\VoiceInput.App\Services\AppConfig.cs" Link="AppConfig.cs" />
+    <Compile Include="..\..\src\VoiceInput.App\Services\AppDiagnostics.cs" Link="AppDiagnostics.cs" />
   </ItemGroup>
 </Project>

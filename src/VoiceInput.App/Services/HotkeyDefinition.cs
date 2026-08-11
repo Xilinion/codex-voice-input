@@ -1,8 +1,24 @@
 namespace VoiceInput.App.Services;
 
+/// <summary>
+/// A global shortcut. <paramref name="VirtualKey"/> is <c>0</c> for modifier-only
+/// chords such as Ctrl+Win, which are detected with a low-level keyboard hook because
+/// <c>RegisterHotKey</c> always demands an ordinary trigger key.
+/// </summary>
 public sealed record HotkeyDefinition(uint Modifiers, uint VirtualKey, string Display)
 {
-    public static HotkeyDefinition Default { get; } = new(0x0001 | 0x0002, 0x20, "Ctrl+Alt+Space");
+    public const uint ModAlt = 0x0001;
+    public const uint ModControl = 0x0002;
+    public const uint ModShift = 0x0004;
+    public const uint ModWin = 0x0008;
+
+    public static HotkeyDefinition Default { get; } = new(ModControl | ModWin, 0, "Ctrl+Win");
+
+    /// <summary>Legacy default kept so old configurations can be migrated once.</summary>
+    public const string LegacyDefaultDisplay = "Ctrl+Alt+Space";
+
+    /// <summary>True when the chord is only modifiers, e.g. Ctrl+Win.</summary>
+    public bool IsModifierOnly => VirtualKey == 0;
 
     public static HotkeyDefinition Parse(string value)
     {
@@ -23,7 +39,7 @@ public sealed record HotkeyDefinition(uint Modifiers, uint VirtualKey, string Di
 
         if (parts.Length == 0)
         {
-            error = "请输入快捷键，例如 Ctrl+Alt+Space。";
+            error = "请输入快捷键，例如 Ctrl+Win。";
             return false;
         }
 
@@ -34,17 +50,19 @@ public sealed record HotkeyDefinition(uint Modifiers, uint VirtualKey, string Di
                 case "ctrl":
                 case "control":
                 case "ctl":
-                    modifiers |= 0x0002;
+                    modifiers |= ModControl;
                     break;
                 case "alt":
-                    modifiers |= 0x0001;
+                    modifiers |= ModAlt;
                     break;
                 case "shift":
-                    modifiers |= 0x0004;
+                    modifiers |= ModShift;
                     break;
                 case "win":
                 case "windows":
-                    modifiers |= 0x0008;
+                case "meta":
+                case "super":
+                    modifiers |= ModWin;
                     break;
                 case "space":
                     if (key is not null)
@@ -90,20 +108,26 @@ public sealed record HotkeyDefinition(uint Modifiers, uint VirtualKey, string Di
             error = "快捷键至少需要 Ctrl、Alt、Shift 或 Win 中的一个修饰键。";
             return false;
         }
-        if (key is null)
+        if (key is null && ModifierCount(modifiers) < 2)
         {
-            error = "快捷键还需要一个普通按键，例如 Ctrl+Alt+Space。";
+            // A single modifier would fire on every ordinary Ctrl or Alt press.
+            error = "只有修饰键时至少需要两个，例如 Ctrl+Win；或者再加一个普通按键。";
             return false;
         }
 
         var displayParts = new List<string>();
-        if ((modifiers & 0x0002) != 0) displayParts.Add("Ctrl");
-        if ((modifiers & 0x0001) != 0) displayParts.Add("Alt");
-        if ((modifiers & 0x0004) != 0) displayParts.Add("Shift");
-        if ((modifiers & 0x0008) != 0) displayParts.Add("Win");
-        displayParts.Add(keyDisplay!);
+        if ((modifiers & ModControl) != 0) displayParts.Add("Ctrl");
+        if ((modifiers & ModAlt) != 0) displayParts.Add("Alt");
+        if ((modifiers & ModShift) != 0) displayParts.Add("Shift");
+        if ((modifiers & ModWin) != 0) displayParts.Add("Win");
+        if (keyDisplay is not null) displayParts.Add(keyDisplay);
 
-        definition = new HotkeyDefinition(modifiers, key.Value, string.Join('+', displayParts));
+        definition = new HotkeyDefinition(modifiers, key ?? 0, string.Join('+', displayParts));
         return true;
+    }
+
+    private static int ModifierCount(uint modifiers)
+    {
+        return System.Numerics.BitOperations.PopCount(modifiers);
     }
 }

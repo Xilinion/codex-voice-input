@@ -13,6 +13,12 @@ if ($app -notmatch 'Mutex' -or $app -notmatch 'SingleInstanceMutexName') {
 if ($hotkey -notmatch 'ModNoRepeat = 0x4000' -or $hotkey -notmatch 'Modifiers \| ModNoRepeat') {
     $failures.Add("global hotkey must use MOD_NOREPEAT")
 }
+if ($hotkey -notmatch 'WhKeyboardLowLevel = 13' -or $hotkey -notmatch 'IsModifierOnly') {
+    $failures.Add("modifier-only chords must be detected with a low-level keyboard hook")
+}
+if ($hotkey -notmatch 'LlkhfInjected' -or $hotkey -notmatch 'UnhookWindowsHookEx') {
+    $failures.Add("the keyboard hook must ignore injected keystrokes and be uninstalled")
+}
 if ($engine -notmatch 'HttpStatusCode\.Unauthorized or HttpStatusCode\.Forbidden' -or $engine -notmatch 'HttpStatusCode\.TooManyRequests') {
     $failures.Add("HTTP status codes must map to stable user-facing errors")
 }

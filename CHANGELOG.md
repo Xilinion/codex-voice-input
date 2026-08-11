@@ -13,8 +13,18 @@
 - Size the settings window in physical pixels, so it is no longer shrunk to 1/scale of
   the space its content needs on a scaled display.
 
+### Changed
+
+- The default shortcut is now the two-key `Ctrl+Win` chord instead of `Ctrl+Alt+Space`.
+  Configurations still on the old default are migrated once on start; a shortcut you
+  picked yourself is left alone.
+
 ### Added
 
+- Modifier-only shortcuts such as `Ctrl+Win`, detected with a low-level keyboard hook
+  because `RegisterHotKey` always requires an ordinary trigger key. They fire on release
+  and stand aside when another key joins the chord, so `Ctrl+Win+←` and friends still
+  reach Windows, and the Start menu no longer opens for Win-based chords.
 - Copy every finished recognition to the clipboard automatically (configurable).
 - Choose between clipboard paste (default) and character-by-character typing.
 - Adjustable capsule size from 75% to 250% on top of the monitor DPI scale.

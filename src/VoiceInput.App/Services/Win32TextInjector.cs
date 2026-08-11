@@ -25,6 +25,7 @@ public static class Win32TextInjector
     private const ushort VkRControl = 0xA3;
     private const ushort VkLMenu = 0xA4;
     private const ushort VkRMenu = 0xA5;
+    private const ushort VkUnassigned = 0xE8;
 
     // SendInput refuses batches that are too large on some drivers, and very long
     // batches are dropped by applications that cannot drain their input queue fast
@@ -130,6 +131,16 @@ public static class Win32TextInjector
             // state before the payload arrives.
             Thread.Sleep(30);
         }
+    }
+
+    /// <summary>
+    /// Sends a keystroke the shell counts but no application acts on, so that releasing
+    /// the Windows key of a Win-based chord does not open the Start menu. 0xE8 is
+    /// unassigned, which is why it is the traditional choice for this.
+    /// </summary>
+    public static void SuppressStartMenu()
+    {
+        SendAll([Input.VirtualKey(VkUnassigned, keyUp: false), Input.VirtualKey(VkUnassigned, keyUp: true)]);
     }
 
     public static bool AnyModifierHeld() => ModifierProbes.Any(IsKeyDown);

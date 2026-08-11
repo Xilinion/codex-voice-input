@@ -23,7 +23,15 @@ public sealed class AppConfig
     private int settingsWindowWidth = 420;
     private int settingsWindowHeight = 560;
 
-    public string Hotkey { get; set; } = "Ctrl+Alt+Space";
+    public string Hotkey { get; set; } = HotkeyDefinition.Default.Display;
+
+    /// <summary>
+    /// Set once the stored hotkey has been considered for the move from the old
+    /// three-key default to the two-key one, so a deliberate Ctrl+Alt+Space is only
+    /// ever replaced on the first run after the upgrade.
+    /// </summary>
+    public bool HotkeyDefaultMigrated { get; set; }
+
     public string? AuthFile { get; set; }
     public int AudioDeviceNumber { get; set; } = 0;
     public bool ShowAfterInput { get; set; } = true;
@@ -71,7 +79,7 @@ public sealed class AppConfig
         Directory.CreateDirectory(DirectoryPath);
         if (!File.Exists(FilePath))
         {
-            var created = new AppConfig();
+            var created = new AppConfig { HotkeyDefaultMigrated = true };
             created.Save();
             return created;
         }
@@ -80,6 +88,7 @@ public sealed class AppConfig
         {
             var config = JsonSerializer.Deserialize<AppConfig>(File.ReadAllText(FilePath), JsonOptions());
             config ??= new AppConfig();
+            config.MigrateHotkeyDefault();
             config.Save();
             return config;
         }
@@ -87,6 +96,24 @@ public sealed class AppConfig
         {
             AppDiagnostics.Error("Failed to load config; using defaults", error);
             return new AppConfig();
+        }
+    }
+
+    /// <summary>
+    /// Moves configurations still on the previous <c>Ctrl+Alt+Space</c> default to the
+    /// current two-key default. Runs at most once per configuration file.
+    /// </summary>
+    public void MigrateHotkeyDefault()
+    {
+        if (HotkeyDefaultMigrated)
+        {
+            return;
+        }
+
+        HotkeyDefaultMigrated = true;
+        if (string.Equals(Hotkey, HotkeyDefinition.LegacyDefaultDisplay, StringComparison.OrdinalIgnoreCase))
+        {
+            Hotkey = HotkeyDefinition.Default.Display;
         }
     }
 

@@ -50,7 +50,7 @@
                         <TextBox
                             x:Name="HotkeyBox"
                             Header="全局快捷键"
-                            PlaceholderText="Ctrl+Alt+Space" />
+                            PlaceholderText="Ctrl+Win" />
 
                         <ComboBox
                             x:Name="InjectionModeBox"
