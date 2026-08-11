@@ -570,8 +570,11 @@ public sealed class LayeredCapsuleWindow : IDisposable
         {
             graphics.FillPath(fill, path);
         }
+        var accent = DockedStateColor();
         using (var border = new Pen(
-            darkMode ? Color.FromArgb(70, 112, 135, 162) : Color.FromArgb(76, 210, 219, 231),
+            accent is Color stateEdge
+                ? Color.FromArgb(120, stateEdge)
+                : darkMode ? Color.FromArgb(70, 112, 135, 162) : Color.FromArgb(76, 210, 219, 231),
             0.7f))
         {
             graphics.DrawPath(border, path);
@@ -584,9 +587,8 @@ public sealed class LayeredCapsuleWindow : IDisposable
             graphics.FillEllipse(dotBrush, x + 21.25f, dotY, 1.5f, 1.5f);
         }
 
-        var iconColor = snapshot.State == CapsuleState.Recording
-            ? Color.FromArgb(255, 50, 126, 244)
-            : darkMode ? Color.FromArgb(224, 230, 240, 252) : Color.FromArgb(255, 31, 45, 61);
+        var iconColor = accent
+            ?? (darkMode ? Color.FromArgb(224, 230, 240, 252) : Color.FromArgb(255, 31, 45, 61));
         using var pen = new Pen(iconColor, 1.35f)
         {
             StartCap = LineCap.Round,
@@ -595,11 +597,71 @@ public sealed class LayeredCapsuleWindow : IDisposable
         };
         var cx = x + width / 2f;
         var cy = y + height / 2f;
+        if (accent is Color ring)
+        {
+            DrawDockedStateRing(graphics, cx, cy, ring);
+        }
+
         using var micBody = RoundedRect(new RectangleF(cx - 3.5f, cy - 9.5f, 7, 13), 3.5f);
         graphics.DrawPath(pen, micBody);
         graphics.DrawArc(pen, cx - 7.5f, cy - 4.5f, 15, 13, 0, 180);
         graphics.DrawLine(pen, cx, cy + 8, cx, cy + 12.5f);
         graphics.DrawLine(pen, cx - 4.5f, cy + 12.5f, cx + 4.5f, cy + 12.5f);
+    }
+
+    /// <summary>
+    /// The accent of the collapsed capsule. Docked at an edge there is no room for the
+    /// status text, so every state the expanded capsule spells out in words has to be
+    /// legible as a colour instead: blue while recording, amber while the recognition is
+    /// running, green once the text is waiting to be pasted, red when it failed.
+    /// </summary>
+    private Color? DockedStateColor()
+    {
+        return snapshot.State switch
+        {
+            CapsuleState.Recording => Color.FromArgb(255, 50, 126, 244),
+            CapsuleState.Transcribing => Color.FromArgb(255, 240, 163, 44),
+            CapsuleState.Ready => Color.FromArgb(255, 37, 199, 136),
+            CapsuleState.Error => Color.FromArgb(255, 226, 85, 74),
+            _ => null,
+        };
+    }
+
+    private void DrawDockedStateRing(Graphics graphics, float cx, float cy, Color accent)
+    {
+        const float radius = 15f;
+        var bounds = new RectangleF(cx - radius, cy - radius, radius * 2, radius * 2);
+
+        // A wash inside the ring carries the colour far enough to be read from the corner
+        // of the eye, which a 2px stroke on its own does not.
+        using (var halo = new SolidBrush(Color.FromArgb(30, accent)))
+        {
+            graphics.FillEllipse(halo, bounds);
+        }
+
+        using var pen = new Pen(accent, 2f)
+        {
+            StartCap = LineCap.Round,
+            EndCap = LineCap.Round,
+        };
+        switch (snapshot.State)
+        {
+            case CapsuleState.Recording:
+                // Breathing with the microphone level distinguishes "listening" from
+                // "listening but hearing nothing", which the docked capsule cannot say.
+                pen.Color = Color.FromArgb(150 + (int)(105 * audioLevel), accent);
+                pen.Width = 1.6f + audioLevel * 1.6f;
+                graphics.DrawEllipse(pen, bounds);
+                break;
+            case CapsuleState.Transcribing:
+                // Shares the expanded capsule's spinner angle, so the docked capsule is
+                // visibly working rather than merely tinted.
+                graphics.DrawArc(pen, bounds, loadingAngle, 110f);
+                break;
+            default:
+                graphics.DrawEllipse(pen, bounds);
+                break;
+        }
     }
 
     private Color StateGlowColor()
