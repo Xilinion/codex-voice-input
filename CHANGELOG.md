@@ -4,6 +4,21 @@
 
 ### Fixed
 
+- Keep the capsule on a live display. It is a tool window, which the shell does not
+  relocate when a monitor goes away, so closing a laptop lid or unplugging a dock left it
+  stranded at coordinates belonging to no display: recording and pasting kept working
+  while the capsule was nowhere to be seen. It now reacts to display, work-area and
+  resume-from-sleep notifications, and a watchdog re-anchors it and restores its
+  always-on-top position for the cases no single notification covers.
+- Let the docked capsule be pulled back off the screen edge. Dragging it inwards used to
+  be ignored outright — only its vertical position could change — so the full capsule
+  could not be recovered by the one gesture that suggests itself.
+- Stop mistaking clicks for drags on the docked capsule. The drag threshold was measured
+  in physical pixels, so on a 150%/200% display a couple of pixels of hand tremor turned
+  a click into a drag and the capsule refused to expand.
+- Contain exceptions inside the capsule's window procedure instead of letting them unwind
+  into native code, and stop clamping a window position against an inverted range when the
+  capsule is larger than the work area it is fitted into.
 - Wait for the hotkey's modifier keys to be released before injecting text, so the
   recognition is no longer swallowed by the target application as Ctrl/Alt shortcuts.
 - Pin the capsule's layered bitmap to 96 DPI so point-sized fonts are not scaled by both

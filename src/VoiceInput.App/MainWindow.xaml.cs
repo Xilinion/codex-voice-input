@@ -21,6 +21,13 @@ public sealed partial class MainWindow : Window, IDisposable
     private readonly CapsuleController controller;
     private readonly DispatcherTimer recordingTimer = new();
     private readonly DispatcherTimer loadingAnimationTimer = new();
+
+    /// <summary>
+    /// Catches the capsule going missing for reasons no single window message announces:
+    /// a monitor removed while the machine was asleep, a display topology that settled
+    /// after WM_DISPLAYCHANGE, another window stealing the topmost band.
+    /// </summary>
+    private readonly DispatcherTimer capsuleWatchdog = new();
     private readonly LayeredCapsuleWindow capsuleWindow;
     private GlobalHotkey? hotkey;
     private HotkeyDefinition? activeHotkeyDefinition;
@@ -69,6 +76,8 @@ public sealed partial class MainWindow : Window, IDisposable
         capsuleWindow.SetUiScale(config.CapsuleScale);
         loadingAnimationTimer.Interval = TimeSpan.FromMilliseconds(50);
         loadingAnimationTimer.Tick += (_, _) => capsuleWindow.AdvanceLoadingAnimation();
+        capsuleWatchdog.Interval = TimeSpan.FromSeconds(2);
+        capsuleWatchdog.Tick += (_, _) => capsuleWindow.EnsureVisible();
         recorder.AudioLevelChanged += OnAudioLevelChanged;
         trayIcon = new Win32TrayIcon(DispatcherQueue, ShowCapsule, ShowSettingsWindow, OpenLogFile, ExitApplication);
         TryStartTrayIcon();
@@ -84,6 +93,7 @@ public sealed partial class MainWindow : Window, IDisposable
 
         ApplySnapshot(controller.Snapshot);
         capsuleWindow.Show();
+        capsuleWatchdog.Start();
         AppDiagnostics.Info("MainWindow started.");
     }
 
@@ -491,6 +501,7 @@ public sealed partial class MainWindow : Window, IDisposable
         hotkey?.Dispose();
         recordingTimer.Stop();
         loadingAnimationTimer.Stop();
+        capsuleWatchdog.Stop();
         recorder.AudioLevelChanged -= OnAudioLevelChanged;
         settingsWindow?.Close();
         trayIcon.Dispose();

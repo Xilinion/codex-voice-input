@@ -14,19 +14,50 @@ public sealed class LayeredCapsuleWindow : IDisposable
     private const int CapsuleX = 20;
     private const int CapsuleY = 14;
     private const int CapsuleHeight = 44;
-    private const int DragThreshold = 4;
+
+    /// <summary>Logical travel before a press turns into a drag rather than a click.</summary>
+    private const int DragThreshold = 6;
+
+    /// <summary>
+    /// Logical travel below which a press is still honoured as a click even though the
+    /// window followed the pointer. Small targets — above all the docked capsule — are
+    /// otherwise unclickable, because holding a mouse perfectly still for the length of a
+    /// click is not something hands do.
+    /// </summary>
+    private const int ClickSlop = 12;
+
+    /// <summary>How far the docked capsule must be pulled inwards before it undocks.</summary>
+    private const int UndockThreshold = 28;
+
+    /// <summary>
+    /// How much of the window must overlap a live monitor for it to count as on-screen.
+    /// </summary>
+    private const int MinimumVisibleExtent = 24;
+
     private const float VoiceActivityThreshold = 0.035f;
     private const int WmLButtonDown = 0x0201;
     private const int WmLButtonUp = 0x0202;
     private const int WmMouseMove = 0x0200;
     private const int WmDpiChanged = 0x02E0;
     private const int WmDestroy = 0x0002;
+    private const int WmDisplayChange = 0x007E;
+    private const int WmSettingChange = 0x001A;
+    private const int SpiSetWorkArea = 0x002F;
+    private const int WmPowerBroadcast = 0x0218;
+    private const int PbtApmResumeSuspend = 0x0007;
+    private const int PbtApmResumeAutomatic = 0x0012;
     private const int IdcArrow = 32512;
     private const int SwHide = 0;
     private const int SwShowNoActivate = 4;
+    private const int GwlExStyle = -20;
+
+    /// <summary>HWND_TOPMOST. Not a <c>const</c> because <c>nint</c> cannot be one.</summary>
+    private static readonly nint HwndTopmost = -1;
     private const int AcSrcOver = 0x00;
     private const int AcSrcAlpha = 0x01;
     private const int UlwAlpha = 0x00000002;
+    private const uint SwpNoSize = 0x0001;
+    private const uint SwpNoMove = 0x0002;
     private const uint SwpNoZOrder = 0x0004;
     private const uint SwpNoActivate = 0x0010;
     private const uint MonitorDefaultToNearest = 0x00000002;
@@ -50,6 +81,23 @@ public sealed class LayeredCapsuleWindow : IDisposable
     private bool darkMode;
     private bool pointerDown;
     private bool dragged;
+
+    /// <summary>Largest pointer travel since the press, in physical pixels.</summary>
+    private int dragTravel;
+
+    /// <summary>
+    /// Set when the current gesture undocked the capsule. The capsule ends up near the
+    /// edge it was just pulled from, which is exactly where the docking test fires, so
+    /// without this the undock is undone the instant the button is released.
+    /// </summary>
+    private bool undockedThisDrag;
+
+    /// <summary>
+    /// Whether the capsule is meant to be on screen. Distinct from the window's actual
+    /// visibility so the watchdog can restore a capsule the desktop lost without ever
+    /// resurrecting one the user closed.
+    /// </summary>
+    private bool visible;
     private bool previewExpanded;
     private bool copyConfirmed;
     private bool copyFailed;
@@ -84,13 +132,67 @@ public sealed class LayeredCapsuleWindow : IDisposable
 
     public void Show()
     {
+        visible = true;
+        if (hwnd == 0)
+        {
+            return;
+        }
+
+        RefreshMonitorScale();
+        EnsureOnScreen();
         ShowWindow(hwnd, SwShowNoActivate);
+        AssertTopmost();
         Render();
     }
 
     public void Hide()
     {
+        visible = false;
         ShowWindow(hwnd, SwHide);
+    }
+
+    /// <summary>
+    /// Re-asserts everything the desktop can silently take away from a topmost tool
+    /// window: its place on a live monitor, its visibility, and its z-order band. Safe to
+    /// call on a timer — it does no work while the capsule is where it belongs.
+    /// </summary>
+    public void EnsureVisible()
+    {
+        // Never second-guess a drag in progress: the user is allowed to hold the capsule
+        // half off the screen while they decide where to put it.
+        if (!visible || hwnd == 0 || pointerDown)
+        {
+            return;
+        }
+
+        var repaired = false;
+        if (RefreshMonitorScale())
+        {
+            repaired = true;
+        }
+
+        if (EnsureOnScreen())
+        {
+            repaired = true;
+        }
+
+        if (!IsWindowVisible(hwnd))
+        {
+            ShowWindow(hwnd, SwShowNoActivate);
+            repaired = true;
+        }
+
+        if ((GetWindowLong(hwnd, GwlExStyle) & (int)WsExTopmost) == 0)
+        {
+            AssertTopmost();
+            repaired = true;
+        }
+
+        if (repaired)
+        {
+            AppDiagnostics.Info("Capsule visibility restored by watchdog.");
+            Render();
+        }
     }
 
     public void Update(CapsuleSnapshot next)
@@ -223,22 +325,109 @@ public sealed class LayeredCapsuleWindow : IDisposable
     /// Re-reads the DPI of the monitor the capsule currently sits on and resizes if it
     /// differs from the scale the window was last laid out for.
     /// </summary>
-    private void RefreshMonitorScale()
+    /// <returns><c>true</c> when the scale changed and the window was resized.</returns>
+    private bool RefreshMonitorScale()
     {
         if (hwnd == 0)
         {
-            return;
+            return false;
         }
 
         var next = Math.Max(1f, GetDpiForWindow(hwnd) / 96f);
         if (Math.Abs(next - monitorScale) < 0.001f)
         {
-            return;
+            return false;
         }
 
         monitorScale = next;
         ResizeToCurrentScale();
+        return true;
     }
+
+    /// <summary>
+    /// Brings the capsule back onto a live display. A <see cref="WsExToolWindow"/> popup
+    /// is not relocated by the shell when its monitor goes away — closing a laptop lid or
+    /// unplugging a dock leaves it stranded at coordinates that belong to no display, so
+    /// the app keeps recording and pasting while the capsule is nowhere to be seen.
+    /// </summary>
+    /// <returns><c>true</c> when the window had to be moved.</returns>
+    private bool EnsureOnScreen()
+    {
+        if (hwnd == 0)
+        {
+            return false;
+        }
+
+        GetWindowRect(hwnd, out var rect);
+        var bounds = GetMonitorBounds(out var workArea);
+
+        // MonitorFromWindow with MONITOR_DEFAULTTONEAREST always answers with a monitor
+        // that currently exists, so a stranded window is measured against the display it
+        // should be dragged back to.
+        var overlapWidth = Math.Min(rect.Right, bounds.Right) - Math.Max(rect.Left, bounds.Left);
+        var overlapHeight = Math.Min(rect.Bottom, bounds.Bottom) - Math.Max(rect.Top, bounds.Top);
+        var required = Scale(MinimumVisibleExtent);
+        if (overlapWidth >= Math.Min(required, windowWidth) && overlapHeight >= Math.Min(required, windowHeight))
+        {
+            return false;
+        }
+
+        var x = dockSide switch
+        {
+            DockSide.Left => workArea.Left - Scale(4),
+            DockSide.Right => workArea.Right - windowWidth + Scale(4),
+            _ => ClampToRange(rect.Left, workArea.Left, workArea.Right - windowWidth),
+        };
+        var y = ClampToRange(rect.Top, workArea.Top, workArea.Bottom - windowHeight);
+        SetWindowPos(hwnd, 0, x, y, windowWidth, windowHeight, SwpNoZOrder | SwpNoActivate);
+        AppDiagnostics.Info(
+            $"Capsule was off-screen at ({rect.Left},{rect.Top}); moved to ({x},{y}).");
+        return true;
+    }
+
+    private void AssertTopmost()
+    {
+        if (hwnd != 0)
+        {
+            SetWindowPos(hwnd, HwndTopmost, 0, 0, 0, 0, SwpNoMove | SwpNoSize | SwpNoActivate);
+        }
+    }
+
+    /// <summary>
+    /// Reacts to the desktop being rebuilt underneath the capsule — a monitor plugged or
+    /// unplugged, a lid closed, a resolution or work-area change, a resume from sleep.
+    /// </summary>
+    private void HandleDesktopChanged(string reason)
+    {
+        if (hwnd == 0 || !visible)
+        {
+            return;
+        }
+
+        var moved = RefreshMonitorScale() | EnsureOnScreen();
+        if (!IsWindowVisible(hwnd))
+        {
+            ShowWindow(hwnd, SwShowNoActivate);
+            moved = true;
+        }
+
+        // The topmost band is re-asserted unconditionally: a window can keep the style
+        // and still have been pushed below the band by whatever reshaped the desktop.
+        AssertTopmost();
+        Render();
+        if (moved)
+        {
+            AppDiagnostics.Info($"Capsule re-anchored after {reason}.");
+        }
+    }
+
+    /// <summary>
+    /// <see cref="Math.Clamp(int, int, int)"/> throws when the range inverts, which it
+    /// does whenever the capsule is taller or wider than the work area it is being fitted
+    /// into. Inside a window procedure that throw would escape into native code.
+    /// </summary>
+    private static int ClampToRange(int value, int min, int max) =>
+        max <= min ? min : Math.Clamp(value, min, max);
 
     /// <summary>Sets the user size multiplier applied on top of the monitor DPI scale.</summary>
     public void SetUiScale(double scale)
@@ -274,9 +463,9 @@ public sealed class LayeredCapsuleWindow : IDisposable
         {
             DockSide.Left => workArea.Left - Scale(4),
             DockSide.Right => workArea.Right - windowWidth + Scale(4),
-            _ => Math.Clamp(current.Left, workArea.Left, Math.Max(workArea.Left, workArea.Right - windowWidth)),
+            _ => ClampToRange(current.Left, workArea.Left, workArea.Right - windowWidth),
         };
-        var y = Math.Clamp(current.Top, workArea.Top, Math.Max(workArea.Top, workArea.Bottom - windowHeight));
+        var y = ClampToRange(current.Top, workArea.Top, workArea.Bottom - windowHeight);
         SetWindowPos(hwnd, 0, x, y, windowWidth, windowHeight, SwpNoZOrder | SwpNoActivate);
         Render();
     }
@@ -289,11 +478,29 @@ public sealed class LayeredCapsuleWindow : IDisposable
 
     private nint WndProc(nint hWnd, uint message, nuint wParam, nint lParam)
     {
+        // A managed exception must never unwind into the native window procedure: it
+        // takes the whole process down and the user loses a working recorder over a
+        // cosmetic failure.
+        try
+        {
+            return HandleMessage(hWnd, message, wParam, lParam);
+        }
+        catch (Exception error)
+        {
+            AppDiagnostics.Error($"Capsule window procedure failed on message 0x{message:X4}", error);
+            return 0;
+        }
+    }
+
+    private nint HandleMessage(nint hWnd, uint message, nuint wParam, nint lParam)
+    {
         switch ((int)message)
         {
             case WmLButtonDown:
                 pointerDown = true;
                 dragged = false;
+                dragTravel = 0;
+                undockedThisDrag = false;
                 GetCursorPos(out dragStartCursor);
                 dragStartWindow = GetWindowPosition();
                 SetCapture(hwnd);
@@ -316,20 +523,43 @@ public sealed class LayeredCapsuleWindow : IDisposable
                     windowWidth,
                     windowHeight,
                     SwpNoZOrder | SwpNoActivate);
+                EnsureOnScreen();
                 Render();
                 return 0;
+            case WmDisplayChange:
+                HandleDesktopChanged("a display change");
+                return 0;
+            case WmSettingChange:
+                // Only the work-area notification is interesting here; WM_SETTINGCHANGE
+                // is otherwise broadcast for everything from theme swaps to environment
+                // variable updates.
+                if ((int)wParam == SpiSetWorkArea)
+                {
+                    HandleDesktopChanged("a work area change");
+                }
+                return 0;
+            case WmPowerBroadcast:
+                if ((int)wParam is PbtApmResumeAutomatic or PbtApmResumeSuspend)
+                {
+                    HandleDesktopChanged("a resume from sleep");
+                }
+                return 1;
             case WmLButtonUp:
                 ReleaseCapture();
                 pointerDown = false;
-                if (dragged)
+
+                // Treat a press that barely moved as a click even if it crossed the drag
+                // threshold, so hand tremor cannot make the small docked capsule — the
+                // only control that restores the full one — impossible to hit.
+                if (dragged && dragTravel > Scale(ClickSlop))
                 {
-                    if (dockSide == DockSide.None)
-                    {
-                        TryDockAtEdge();
-                    }
-                    else
+                    if (dockSide != DockSide.None)
                     {
                         SnapDockedToEdge();
+                    }
+                    else if (!undockedThisDrag)
+                    {
+                        TryDockAtEdge();
                     }
                     return 0;
                 }
@@ -394,14 +624,55 @@ public sealed class LayeredCapsuleWindow : IDisposable
 
         var dx = cursor.X - dragStartCursor.X;
         var dy = cursor.Y - dragStartCursor.Y;
-        if (!dragged && Math.Abs(dx) < DragThreshold && Math.Abs(dy) < DragThreshold)
+        dragTravel = Math.Max(dragTravel, Math.Max(Math.Abs(dx), Math.Abs(dy)));
+
+        // The threshold is a logical distance: left in physical pixels it shrinks to a
+        // couple of pointer-widths on a 200% display, and every click becomes a drag.
+        if (!dragged && dragTravel < Scale(DragThreshold))
         {
             return;
         }
 
         dragged = true;
-        var nextX = dockSide == DockSide.None ? dragStartWindow.X + dx : dragStartWindow.X;
-        SetWindowPos(hwnd, 0, nextX, dragStartWindow.Y + dy, windowWidth, windowHeight, SwpNoZOrder | SwpNoActivate);
+
+        if (dockSide != DockSide.None)
+        {
+            // Pulling the collapsed capsule inwards is the gesture users reach for to get
+            // the full capsule back, so honour it as an undock rather than pinning the
+            // window to the edge and ignoring the horizontal movement entirely.
+            var inwards = dockSide == DockSide.Left ? dx : -dx;
+            if (inwards >= Scale(UndockThreshold))
+            {
+                UndockUnderCursor(cursor);
+                return;
+            }
+
+            SetWindowPos(hwnd, 0, dragStartWindow.X, dragStartWindow.Y + dy, windowWidth, windowHeight, SwpNoZOrder | SwpNoActivate);
+            Render();
+            return;
+        }
+
+        SetWindowPos(hwnd, 0, dragStartWindow.X + dx, dragStartWindow.Y + dy, windowWidth, windowHeight, SwpNoZOrder | SwpNoActivate);
+        Render();
+    }
+
+    /// <summary>
+    /// Restores the full capsule mid-drag and re-centres it under the pointer so the
+    /// gesture continues without the window jumping out from under the cursor.
+    /// </summary>
+    private void UndockUnderCursor(PointNative cursor)
+    {
+        RestoreExpandedLayout();
+        undockedThisDrag = true;
+        var workArea = GetMonitorWorkArea();
+        var x = ClampToRange(cursor.X - windowWidth / 2, workArea.Left, workArea.Right - windowWidth);
+        var y = ClampToRange(cursor.Y - Scale(CapsuleY + CapsuleHeight / 2), workArea.Top, workArea.Bottom - windowHeight);
+        SetWindowPos(hwnd, 0, x, y, windowWidth, windowHeight, SwpNoZOrder | SwpNoActivate);
+
+        // Re-baseline the drag, otherwise the next mouse move replays the whole undock
+        // distance and flings the capsule across the screen.
+        dragStartCursor = cursor;
+        dragStartWindow = new PointNative(x, y);
         Render();
     }
 
@@ -952,7 +1223,7 @@ public sealed class LayeredCapsuleWindow : IDisposable
         var x = side == DockSide.Left
             ? workArea.Left - Scale(4)
             : workArea.Right - windowWidth + Scale(4);
-        var y = Math.Clamp(centerY - windowHeight / 2, workArea.Top, workArea.Bottom - windowHeight);
+        var y = ClampToRange(centerY - windowHeight / 2, workArea.Top, workArea.Bottom - windowHeight);
         SetWindowPos(hwnd, 0, x, y, windowWidth, windowHeight, SwpNoZOrder | SwpNoActivate);
         Render();
     }
@@ -964,7 +1235,7 @@ public sealed class LayeredCapsuleWindow : IDisposable
         var x = dockSide == DockSide.Left
             ? workArea.Left - Scale(4)
             : workArea.Right - windowWidth + Scale(4);
-        var y = Math.Clamp(current.Top, workArea.Top, workArea.Bottom - windowHeight);
+        var y = ClampToRange(current.Top, workArea.Top, workArea.Bottom - windowHeight);
         SetWindowPos(hwnd, 0, x, y, windowWidth, windowHeight, SwpNoZOrder | SwpNoActivate);
         Render();
     }
@@ -975,6 +1246,18 @@ public sealed class LayeredCapsuleWindow : IDisposable
         var workArea = GetMonitorWorkArea();
         GetWindowRect(hwnd, out var current);
         var centerY = current.Top + (current.Bottom - current.Top) / 2;
+        RestoreExpandedLayout();
+        var x = side == DockSide.Left
+            ? workArea.Left
+            : workArea.Right - windowWidth;
+        var y = ClampToRange(centerY - windowHeight / 2, workArea.Top, workArea.Bottom - windowHeight);
+        SetWindowPos(hwnd, 0, x, y, windowWidth, windowHeight, SwpNoZOrder | SwpNoActivate);
+        Render();
+    }
+
+    /// <summary>Switches the layout back to the full capsule without moving the window.</summary>
+    private void RestoreExpandedLayout()
+    {
         dockSide = DockSide.None;
         logicalWidth = DefaultCapsuleWidth + CapsuleX * 2;
         previewExpanded = snapshot.State == CapsuleState.Ready && !string.IsNullOrWhiteSpace(snapshot.PreviewText);
@@ -983,21 +1266,32 @@ public sealed class LayeredCapsuleWindow : IDisposable
             ? CapsuleY + CapsuleHeight + 8 + previewPanelHeight + 14
             : BaseHeight;
         UpdatePhysicalSize();
-        var x = side == DockSide.Left
-            ? workArea.Left
-            : workArea.Right - windowWidth;
-        var y = Math.Clamp(centerY - windowHeight / 2, workArea.Top, workArea.Bottom - windowHeight);
-        SetWindowPos(hwnd, 0, x, y, windowWidth, windowHeight, SwpNoZOrder | SwpNoActivate);
-        Render();
     }
 
     private RectNative GetMonitorWorkArea()
     {
+        GetMonitorBounds(out var workArea);
+        return workArea;
+    }
+
+    /// <summary>
+    /// Returns the full bounds of the monitor nearest the capsule, and its work area via
+    /// <paramref name="workArea"/>. The docked capsule deliberately overhangs the work
+    /// area, so the full bounds — not the work area — decide whether it is on screen.
+    /// </summary>
+    private RectNative GetMonitorBounds(out RectNative workArea)
+    {
         var monitor = MonitorFromWindow(hwnd, MonitorDefaultToNearest);
         var info = new MonitorInfo { Size = Marshal.SizeOf<MonitorInfo>() };
-        return GetMonitorInfo(monitor, ref info)
-            ? info.WorkArea
-            : new RectNative { Left = 0, Top = 0, Right = GetSystemMetrics(0), Bottom = GetSystemMetrics(1) };
+        if (GetMonitorInfo(monitor, ref info))
+        {
+            workArea = info.WorkArea;
+            return info.Monitor;
+        }
+
+        var fallback = new RectNative { Left = 0, Top = 0, Right = GetSystemMetrics(0), Bottom = GetSystemMetrics(1) };
+        workArea = fallback;
+        return fallback;
     }
 
     private void UpdatePhysicalSize()
@@ -1264,6 +1558,12 @@ public sealed class LayeredCapsuleWindow : IDisposable
 
     [DllImport("user32.dll")]
     private static extern bool ShowWindow(nint hWnd, int nCmdShow);
+
+    [DllImport("user32.dll")]
+    private static extern bool IsWindowVisible(nint hWnd);
+
+    [DllImport("user32.dll", EntryPoint = "GetWindowLongW", SetLastError = true)]
+    private static extern int GetWindowLong(nint hWnd, int nIndex);
 
     [DllImport("user32.dll")]
     private static extern bool SetWindowPos(nint hWnd, nint hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
